@@ -1,44 +1,80 @@
-name: BMS Ticket Checker
+name: Avengers Hyderabad Ticket Alert
 
 on:
   schedule:
-    # Every 30 minutes
-    - cron: '*/30 * * * *'
-  workflow_dispatch:  # Manual trigger button
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: avengers-hyderabad-alert
+  cancel-in-progress: false
 
 jobs:
-  check-tickets:
+  check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: write
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+      - name: Check Hyderabad deadline
+        id: deadline
+        run: |
+          if [[ $(TZ=Asia/Kolkata date +%Y%m%d) -le 20261224 ]]; then
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v6
+        if: steps.deadline.outputs.active == 'true'
+      - uses: astral-sh/setup-uv@v7
+        if: steps.deadline.outputs.active == 'true'
         with:
           python-version: '3.14'
-
       - name: Install dependencies
+        if: steps.deadline.outputs.active == 'true'
         run: uv sync --frozen
-
-      - name: Run checker
+      - name: Check English shows and notify
+        if: steps.deadline.outputs.active == 'true'
         env:
+          BMS_URL: https://in.bookmyshow.com/movies/hyderabad/avengers-doomsday/ET00526320
+          BMS_DATES: '20261224'
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           RESEND_TO_EMAIL: ${{ secrets.RESEND_TO_EMAIL }}
-          RESEND_FROM_EMAIL: ${{ secrets.RESEND_FROM_EMAIL }}
-          BMS_URL: ${{ vars.BMS_URL }}
-          BMS_DATES: ${{ vars.BMS_DATES }}
-          BMS_THEATRE: ${{ vars.BMS_THEATRE }}
-          BMS_TIME: ${{ vars.BMS_TIME }}
-        run: uv run main.py
-
-      - name: Commit updated state
+          RESEND_FROM_EMAIL: onboarding@resend.dev
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add bms_state.json
-          git diff --cached --quiet || (git commit -m "chore: update bms_state.json [skip ci]" && git push)
+          uv run python - <<'PY'
+          import json, re
+          from pathlib import Path
+          import main as m
+          p = Path('avengers_alert_state.json')
+          previous = set(json.loads(p.read_text())) if p.exists() else set()
+          region = m.resolve_region('hyderabad')
+          code, slug, lat, lon, geo = region
+          data = m.fetch_bms('ET00526320', '20261224', code, slug, lat, lon, geo)
+          if not data:
+              raise SystemExit('BookMyShow request failed; state unchanged')
+          info = m.parse_movie_info(data)
+          shows = []
+          for s in m.parse_shows(data):
+              attr = str(s.screen_attr)
+              english = bool(re.search(r'\bEnglish\b', attr, re.I)) or (not re.search(r'\b(Hindi|Telugu|Tamil|Malayalam|Kannada|English)\b', attr, re.I) and bool(re.search(r'\bEnglish\b', info.get('language', ''), re.I)) and not re.search(r'\b(Hindi|Telugu|Tamil|Malayalam|Kannada)\b', info.get('language', ''), re.I))
+              if s.date_code == '20261224' and english and any(c.status in ('1','2','3') for c in s.categories):
+                  shows.append(s)
+          def key(s):
+              return f'{s.venue_code}|{s.session_id}|{s.date_code}'
+          current = {key(s) for s in shows}
+          fresh = [s for s in shows if key(s) not in previous]
+          if fresh:
+              if not m.RESEND_API_KEY or not m.RESEND_TO_EMAIL:
+                  raise SystemExit('Resend secrets missing')
+              changes = [f'{s.venue_name} {s.time} [{s.screen_attr}] — {m.CONFIG["url"]}' for s in fresh]
+              m.send_email('Avengers: Doomsday — Hyderabad, 24 Dec', changes, shows, {'name':'Avengers: Doomsday'})
+          p.write_text(json.dumps(sorted(current), indent=2) + '\n')
+          print(f'{len(shows)} bookable English shows')
+          PY
+      - name: Save alert state
+        if: steps.deadline.outputs.active == 'true'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add avengers_alert_state.json
+          git diff --cached --quiet || (git commit -m 'Update Avengers alert state' && git push)
