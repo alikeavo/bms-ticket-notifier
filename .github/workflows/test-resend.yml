@@ -1,0 +1,32 @@
+name: Test Resend Email Delivery
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send one test email
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          RESEND_TO_EMAIL: ${{ secrets.RESEND_TO_EMAIL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key = os.environ['RESEND_API_KEY']
+          recipient = os.environ['RESEND_TO_EMAIL']
+          if not key or not recipient:
+              raise SystemExit('Required Resend secrets are missing')
+          body = json.dumps({'from':'onboarding@resend.dev', 'to':[recipient], 'subject':'Test: Avengers Hyderabad ticket alerts', 'text':'This is a one-time test of your Avengers: Doomsday Hyderabad ticket alert email setup. No tickets have been booked.'}).encode()
+          req = urllib.request.Request('https://api.resend.com/emails', data=body, headers={'Authorization':'Bearer ' + key, 'Content-Type':'application/json', 'User-Agent':'BMS-Notifier-Test/1.0'}, method='POST')
+          try:
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  result = json.load(response)
+                  print('Resend accepted the test email. Message ID:', result.get('id', 'unknown'))
+          except urllib.error.HTTPError as e:
+              raise SystemExit('Resend rejected the test email with HTTP ' + str(e.code))
+          PY
