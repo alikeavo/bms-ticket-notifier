@@ -37,6 +37,7 @@ jobs:
         env:
           BMS_URL: https://in.bookmyshow.com/movies/hyderabad/avengers-doomsday/ET00526320
           BMS_DATES: '20261224'
+          BMS_THEATRE: ALLU Cinemas,Prasads,Sarath City Capital Mall
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           RESEND_TO_EMAIL: ${{ secrets.RESEND_TO_EMAIL }}
           RESEND_FROM_EMAIL: onboarding@resend.dev
@@ -59,67 +60,27 @@ jobs:
           if not data:
               raise SystemExit('BookMyShow request failed; state unchanged')
           info = m.parse_movie_info(data)
-          metadata = {}
-          for widget in data.get('data', {}).get('showtimeWidgets', []):
-              if widget.get('type') != 'groupList':
-                  continue
-              for group in widget.get('data', []):
-                  if group.get('type') != 'venueGroup':
-                      continue
-                  for card in group.get('data', []):
-                      for st in card.get('showtimes', []):
-                          sa = st.get('additionalData', {})
-                          sid = str(sa.get('sessionId', ''))
-                          if sid:
-                              metadata[sid] = {**st, **sa}
           langs = r'English|Hindi|Telugu|Tamil|Malayalam|Kannada|Bengali|Marathi|Urdu'
-          def is_english(meta, attr):
-              fields = [meta.get(k, '') for k in ('language', 'languageName', 'showLanguage', 'langName', 'langCode', 'languageCode')]
-              text = ' '.join(map(str, fields)) + ' ' + attr
-              found = re.findall(r'\b(' + langs + r')\b', text, re.I)
-              if found:
-                  return all(x.lower() == 'english' for x in found)
-              if any(str(v).upper() in ('ENG', 'EN') for v in fields):
-                  return True
-              if any(str(v).strip() for v in fields):
-                  return False
-              found = re.findall(r'\b(' + langs + r')\b', info.get('language', ''), re.I)
-              return bool(found) and all(x.lower() == 'english' for x in found)
-          def target_screen(venue, meta, attr):
-              name = venue.lower()
-              if 'allu' in name and 'cinema' in name:
-                  wanted = {1}; label = 'Screen 1 Dolby Cinema'; fmt = r'dolby\s*cinema'
-              elif 'prasads' in name or 'prasad' in name:
-                  wanted = {6, 4}; label = ''; fmt = r'\bpcx\b'
-              elif 'amb' in name and ('cinema' in name or 'sarath' in name):
-                  wanted = {1}; label = 'Screen 1 HDR by Barco'; fmt = r'hdr\s*by\s*barco'
-              else:
-                  return None
-              screen_fields = [meta.get(k, '') for k in ('screenName','screenNumber','screenNo','screen','screenLabel','screenAttr')]
-              screen_text = ' '.join(map(str, screen_fields)) + ' ' + attr
-              nums = set(int(n) for n in re.findall(r'\bscreen\s*[-:#]?\s*0*(\d+)\b', screen_text, re.I))
-              for k in ('screenNumber','screenNo','screen'):
-                  v = str(meta.get(k, '')).strip()
-                  if v.isdigit():
-                      nums.add(int(v))
-              if nums:
-                  if len(nums) != 1 or not nums.issubset(wanted):
-                      return None
-                  n = next(iter(nums))
-                  return label or ('Screen 6 PCX' if n == 6 else 'Screen 4 HDR by Barco')
-
-              return None
-          shows = []
-          for s in m.parse_shows(data):
-              meta = metadata.get(str(s.session_id), {})
+          def english_only(attr):
+              listed = re.findall(r'\b(' + langs + r')\b', attr, re.I)
+              if not listed:
+                  listed = re.findall(r'\b(' + langs + r')\b', info.get('language', ''), re.I)
+              return bool(listed) and all(x.lower() == 'english' for x in listed)
+          def matches_screen(s):
+              venue = s.venue_name.lower()
               attr = str(s.screen_attr or '')
-              screen = target_screen(s.venue_name, meta, attr)
-              if any(x in s.venue_name.lower() for x in ('allu', 'prasad', 'amb ')):
-                  fields = {k: str(v)[:100] for k, v in meta.items() if 'screen' in k.lower() or 'language' in k.lower() or k.lower() in ('langname', 'langcode')}
-                  print('Screen metadata:', s.venue_name, fields, 'attribute:', attr[:100])
-              if screen and s.date_code == '20261224' and is_english(meta, attr) and any(c.status in ('1','2','3') for c in s.categories):
-                  s.screen_attr = screen
-                  shows.append(s)
+              numbers = set(int(n) for n in re.findall(r'\bscreen\s*[-:#]?\s*0*(\d+)\b', attr, re.I))
+              if 'allu' in venue and 'cinema' in venue:
+                  return numbers == {1} if numbers else bool(re.search(r'dolby\s*cinema', attr, re.I))
+              if 'prasads' in venue:
+                  return len(numbers) == 1 and numbers.issubset({4, 6}) if numbers else bool(re.search(r'\bpcx\b|hdr\s*by\s*barco', attr, re.I))
+              if 'amb' in venue and 'sarath city' in venue:
+                  return numbers == {1} if numbers else bool(re.search(r'hdr\s*by\s*barco', attr, re.I))
+              return False
+          candidates = m.filter_shows(m.parse_shows(data), 'ALLU Cinemas,Prasads,Sarath City Capital Mall', '', '20261224')
+          shows = [s for s in candidates if s.date_code == '20261224'
+                   and english_only(str(s.screen_attr or '')) and matches_screen(s)
+                   and any(c.status in ('1','2','3') for c in s.categories)]
           def key(s):
               return f'{s.venue_code}|{s.session_id}|{s.date_code}'
           current = {key(s) for s in shows}
