@@ -49,14 +49,7 @@ jobs:
           p = Path('avengers_screen_alert_state.json')
           previous = set(json.loads(p.read_text())) if p.exists() else set()
           code, slug, lat, lon, geo = m.resolve_region('hyderabad')
-          import time
-          data = None
-          for attempt in range(3):
-              data = m.fetch_bms('ET00526320', '20261224', code, slug, lat, lon, geo)
-              if data:
-                  break
-              if attempt < 2:
-                  time.sleep(2 ** (attempt + 1))
+          data = m.fetch_bms('ET00526320', '20261224', code, slug, lat, lon, geo)
           if not data:
               raise SystemExit('BookMyShow request failed; state unchanged')
           info = m.parse_movie_info(data)
